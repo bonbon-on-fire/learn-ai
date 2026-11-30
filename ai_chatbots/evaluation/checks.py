@@ -111,7 +111,7 @@ def bare_urls(answer: str) -> list[str]:
     return found
 
 
-# Each check, run on an LLMTestCase
+# Each check, run on an AnswerCase
 CHECKS = {
     "follow_up_offer": lambda case: ends_with_offer(case.actual_output),
     "unlinked_resource": lambda case: unlinked_resources(
