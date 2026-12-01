@@ -1563,9 +1563,11 @@ def _is_unclear_go_ahead(message: str) -> bool:
 # What a decision model is asked about a reply the phrase lists did not
 # recognize: each output type's one field is a pick-one question, and each
 # option's description is sent as what that option means. Every option the bot
-# acts on is cheap to undo: the model never files or cancels, since filing
-# cannot be taken back and a wrong cancellation throws away what the learner
-# typed. Those stay with the phrase lists and the buttons.
+# acts on is cheap to undo: the model never files, cancels or closes out, since
+# filing cannot be taken back and a wrong cancellation or close-out throws away
+# what the learner typed. Those stay with the phrase lists and the buttons.
+# "finished" is still offered, so a thanks has an option of its own rather than
+# leaning toward "wants_a_person".
 class ReplyAfterAnAnswer(BaseModel):
     """The assistant just answered the learner's question about their own courses
     or account, and this is the learner's reply.
@@ -2324,22 +2326,22 @@ class SupportBot(TruncatingChatbot):
         ) > _cancelled_after(prior_state)
         # A "yes" or "send" after an answer asks to pass it on.
         took_up_the_offer = answered_before and _is_affirmative(message)
+        reads_the_reply = answered_before and not handed_off and not took_up_the_offer
         # Not gated on _answering_agent, so a flag turned off mid-thread still
         # closes out.
-        reading = None
-        if answered_before and not handed_off and not took_up_the_offer:
-            reading = (
-                "finished"
-                if _closes_the_answer(message)
-                else await self._read_the_reply(ReplyAfterAnAnswer, message)
-            )
-        # A question is never a close-out, as for the phrase lists: "ok thanks,
-        # is that everything?" asks for more.
-        if reading == "finished" and "?" not in message:
+        if reads_the_reply and _closes_the_answer(message):
             return SUPPORT_ANSWER_CLOSED, {
                 "answered": [False],
                 "cancelled_after": [len(prior_state.get("messages") or []) + 2],
             }
+        # Only the phrase lists close out: closing moves cancelled_after past the
+        # question, so a misread "nothing helped, I'm done" would leave it out of
+        # a request filed next. A "finished" reading gets another answer attempt.
+        reading = (
+            await self._read_the_reply(ReplyAfterAnAnswer, message)
+            if reads_the_reply
+            else None
+        )
         # Asked for in words: this turn starts the intake, with the learner's
         # words in it. Unlike the escalate button it sets no handed_off, so a
         # misreading costs a Cancel, after which answering reopens.

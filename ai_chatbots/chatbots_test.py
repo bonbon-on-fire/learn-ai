@@ -6143,7 +6143,7 @@ def _reading(mocker, choice="", *, probability=0.95, error=None):
 
 @pytest.mark.usefixtures("decision_model")
 @pytest.mark.asyncio
-async def test_a_close_out_the_phrase_lists_miss_is_read_as_finished(
+async def test_a_finished_reading_answers_again_rather_than_closing_out(
     mocker, mock_checkpointer
 ):
     decide = _reading(mocker, "finished")
@@ -6152,10 +6152,10 @@ async def test_a_close_out_the_phrase_lists_miss_is_read_as_finished(
     )
     await _say(chatbot, "did my certificate come through?")
 
-    closed = await _say(chatbot, "thanks, that worked perfectly!")
+    reply = await _say(chatbot, "thanks, that worked perfectly!")
 
-    assert SUPPORT_ANSWER_CLOSED in closed
-    assert SupportBot._try_to_answer.await_count == 1  # noqa: SLF001
+    assert "second answer" in reply
+    assert SUPPORT_ANSWER_CLOSED not in reply
     # Only the reply is sent: no answer or record of the learner's.
     [call] = decide.await_args_list
     use_case, state = call.args
@@ -6164,6 +6164,25 @@ async def test_a_close_out_the_phrase_lists_miss_is_read_as_finished(
     assert use_case.model == DECISION_MODEL
     assert use_case.timeout_seconds == SupportBot.DECISION_TIMEOUT_SECONDS
     assert call.kwargs["attribution"] == chatbot.attribution
+
+
+@pytest.mark.usefixtures("decision_model")
+@pytest.mark.asyncio
+async def test_a_misread_finished_keeps_the_question_for_a_request(
+    mocker, mock_checkpointer
+):
+    """A close-out would move cancelled_after past the question and drop it."""
+    _reading(mocker, "finished")
+    chatbot = await _answering_support_bot(
+        mocker, mock_checkpointer, ["Your certificate is issued.", "Sorry about that."]
+    )
+    await _say(chatbot, "did my certificate for 18.01x come through?")
+    await _say(chatbot, "nothing you said helped, I'm done")
+
+    pressed = await _say(chatbot, "Contact the support team", escalate=[True])
+
+    assert SUPPORT_TICKET_REVIEW_HEADER in pressed
+    assert "18.01x" in pressed
 
 
 @pytest.mark.asyncio
@@ -6204,15 +6223,13 @@ async def test_a_close_out_the_phrase_lists_know_does_not_ask_the_model(
 @pytest.mark.parametrize(
     "reading",
     [
-        {"choice": "finished", "probability": 0.5},
-        {"choice": "finished", "probability": None},
+        {"choice": "wants_a_person", "probability": 0.5},
+        {"choice": "wants_a_person", "probability": None},
         {"error": ol_llm.LLMUnavailable("down", use_case="x", model="y")},
         # A missing endpoint, or an Entra token that can't be had, raises before
         # the request, as something other than an LLMError.
         {"error": ValueError("azure: decision models need an endpoint")},
         {"error": RuntimeError("credential unavailable")},
-        # Read as finished, but a question asks for more.
-        {"choice": "finished", "message": "ok thanks, is that everything I need?"},
     ],
     ids=[
         "unsure",
@@ -6220,21 +6237,19 @@ async def test_a_close_out_the_phrase_lists_know_does_not_ask_the_model(
         "failed",
         "misconfigured",
         "no-token",
-        "a-question",
     ],
 )
 @pytest.mark.asyncio
 async def test_an_unsure_or_failed_reading_leaves_the_reply_to_the_phrase_lists(
     mocker, mock_checkpointer, reading
 ):
-    message = reading.pop("message", "thanks, that worked perfectly!")
     _reading(mocker, **reading)
     chatbot = await _answering_support_bot(
         mocker, mock_checkpointer, ["first answer", "second answer"]
     )
     await _say(chatbot, "did my certificate come through?")
 
-    reply = await _say(chatbot, message)
+    reply = await _say(chatbot, "thanks, that worked perfectly!")
 
     assert "second answer" in reply
     assert SUPPORT_ANSWER_CLOSED not in reply
