@@ -1084,7 +1084,8 @@ async def test_canvas_consumer_shared_key_is_only_for_anonymous_requests(
 
     await consumer.assign_thread_cookies(async_user)
 
-    assert consumer.session_key != consumer_class.shared_session_key
+    # A bare key, not the shared key and not prefixed with it
+    assert re.fullmatch(r"[0-9a-f]{32}", consumer.session_key)
     assert not await UserChatSession.objects.filter(
         thread_id__in=thread_ids, user__isnull=False
     ).aexists()
