@@ -15,7 +15,7 @@ def add_gpt_6_models(apps, schema_editor):
     """
     LLMModel = apps.get_model("ai_chatbots", "LLMModel")
     with Path.open(
-        "ai_chatbots/fixtures/migrations/0016_gpt_6_models.json"
+        "ai_chatbots/fixtures/migrations/0017_gpt_6_models.json"
     ) as llm_json:
         for llm_model in json.load(llm_json):
             LLMModel.objects.get_or_create(
@@ -32,7 +32,7 @@ def add_gpt_6_models(apps, schema_editor):
 
 class Migration(migrations.Migration):
     dependencies = [
-        ("ai_chatbots", "0015_support_ticket_email"),
+        ("ai_chatbots", "0016_support_widget_text"),
     ]
 
     operations = [
