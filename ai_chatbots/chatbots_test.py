@@ -6314,10 +6314,10 @@ async def test_a_go_ahead_that_adds_details_is_shown_back_not_filed(
         AsyncMock(return_value={"reference": 4821}),
     )
     decide = _reading(mocker, "adds_details")
-    chatbot = await _support_bot(
+    chatbot = await _answering_support_bot(
         mocker,
         mock_checkpointer,
-        [HumanMessage(SUPPORT_PROBLEM)],
+        "",
         state={"user_email": ["signedin@mit.edu"], "awaiting_send": [True]},
     )
 
@@ -6342,10 +6342,10 @@ async def test_a_go_ahead_read_as_anything_else_still_asks(
         AsyncMock(return_value={"reference": 4821}),
     )
     _reading(mocker, choice)
-    chatbot = await _support_bot(
+    chatbot = await _answering_support_bot(
         mocker,
         mock_checkpointer,
-        [HumanMessage(SUPPORT_PROBLEM)],
+        "",
         state={"user_email": ["signedin@mit.edu"], "awaiting_send": [True]},
     )
 
@@ -6353,6 +6353,45 @@ async def test_a_go_ahead_read_as_anything_else_still_asks(
 
     mock_file.assert_not_called()
     assert SUPPORT_SEND_UNCLEAR.format(**DEFAULT_BUTTON_LABELS) in reply
+
+
+@pytest.mark.usefixtures("decision_model")
+@pytest.mark.asyncio
+async def test_an_intake_only_thread_never_asks_the_model_at_the_review(
+    mocker, mock_checkpointer
+):
+    """Without answering (anonymous, or the flag off) no turn makes a model call."""
+    decide = _reading(mocker, "adds_details")
+    chatbot = await _support_bot(
+        mocker,
+        mock_checkpointer,
+        [HumanMessage(SUPPORT_PROBLEM)],
+        state={"user_email": ["signedin@mit.edu"], "awaiting_send": [True]},
+    )
+
+    reply = await _say(chatbot, "yes, and my student id is 912345")
+
+    assert SUPPORT_SEND_UNCLEAR.format(**DEFAULT_BUTTON_LABELS) in reply
+    decide.assert_not_called()
+
+
+@pytest.mark.usefixtures("decision_model")
+@pytest.mark.asyncio
+async def test_an_answered_thread_without_answering_never_asks_the_model(
+    mocker, mock_checkpointer
+):
+    """The flag turned off after an answer: the reply reaches no model."""
+    decide = _reading(mocker, "wants_a_person")
+    chatbot = await _support_bot(
+        mocker,
+        mock_checkpointer,
+        [HumanMessage(SUPPORT_PROBLEM)],
+        state={"answered": [True]},
+    )
+
+    await _say(chatbot, "my student id is 912345")
+
+    decide.assert_not_called()
 
 
 @pytest.mark.usefixtures("decision_model")
@@ -6439,7 +6478,7 @@ async def test_a_reading_runs_through_a_real_decision_model(
             http_client=httpx2.AsyncClient(transport=httpx2.MockTransport(answer)),
         ),
     )
-    chatbot = await _support_bot(mocker, mock_checkpointer, [])
+    chatbot = await _answering_support_bot(mocker, mock_checkpointer, "")
 
     with override_models(model):
         reading = await chatbot._read_the_reply(question, "some reply")  # noqa: SLF001

@@ -1923,16 +1923,22 @@ class SupportBot(TruncatingChatbot):
         Ask the decision model which of the question's options the reply is.
 
         Only the reply is sent: the question carries the context, so no answer,
-        request or record of the learner's leaves the thread.
+        request or record of the learner's leaves the thread. A thread without
+        answering (an anonymous learner, or the support-answers flag off) makes
+        no model call on any other turn, so it makes none here either.
 
         :param question: the output type whose ``reply`` field is the question.
         :param message: the learner's reply.
-        :returns: the option, or None when no model is set, the call fails, or
-            the model gives the option less probability than
-            AI_SUPPORT_DECISION_MIN_CONFIDENCE.
+        :returns: the option, or None when no model is set, the thread has no
+            answering, the call fails, or the model gives the option less
+            probability than AI_SUPPORT_DECISION_MIN_CONFIDENCE.
         :rtype: str | None
         """
-        if (use_case := self.decision_use_case()) is None or not message.strip():
+        if (
+            self._answering_agent is None
+            or (use_case := self.decision_use_case()) is None
+            or not message.strip()
+        ):
             return None
         try:
             result = await asyncio.wait_for(
