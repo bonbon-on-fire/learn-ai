@@ -4,6 +4,13 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [2026.12.1.1] - 2026-12-01
+
+### Changes
+
+- **Keep Canvas AskTIM conversations in one thread** (#213) by mrbertrand@gmail.com
+- **Serve the Contact us widget's text from an admin-edited row** (#206) by zamanafzal@gmail.com
+
 ## [2026.11.24.1] - 2026-11-24
 
 ### Changes
