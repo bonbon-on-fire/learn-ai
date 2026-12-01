@@ -31,6 +31,7 @@ from ai_chatbots.evaluation.metrics import (
 )
 from ai_chatbots.evaluation.orchestrator import (
     EvaluationOrchestrator,
+    SideExperiment,
     _bot_metrics,
     _model_name,
     answer_task,
@@ -728,6 +729,24 @@ class TestPairwise:
         await orchestrator.run_evaluation(
             config, bot_names=["test_bot"], use_prompts=False, pairwise=True
         )
+
+        assert [f.kind for f in orchestrator.failures.items] == [
+            "pairwise skipped: needs two or more models"
+        ]
+
+    def test_baseline_with_one_side_is_skipped(self, orchestrator, mocker):
+        """A baseline run left with one side skips pairwise instead of failing."""
+        config = orchestrator.create_evaluation_config(
+            ["model-a"], JUDGE, pairwise_only=True
+        )
+        side = SideExperiment(
+            side="model-a",
+            model="model-a",
+            prompt_label="default",
+            result=mocker.Mock(),
+        )
+
+        orchestrator._run_pairwise("test_bot", [side], config, by_side=True)  # noqa: SLF001
 
         assert [f.kind for f in orchestrator.failures.items] == [
             "pairwise skipped: needs two or more models"
