@@ -1887,9 +1887,9 @@ class SupportBot(TruncatingChatbot):
 
     # A slow or failed reading falls back to the phrase lists, so it gets far less
     # time than a model call the learner is waiting on. The policy timeout bounds
-    # each HTTP phase of an attempt; the deadline bounds the whole reading with
-    # its retries. It cannot cut short the Entra token fetch, which is
-    # synchronous, as it is for the Azure OpenAI chat models.
+    # each attempt, the Entra token fetch included; the deadline bounds the whole
+    # reading with its retries. A fetch the deadline cuts off finishes on its own
+    # thread.
     DECISION_TIMEOUT_SECONDS = 3
     DECISION_MAX_RETRIES = 1
     DECISION_MAX_BACKOFF_SECONDS = 0.5
