@@ -256,6 +256,18 @@ def test_support_serializer_takes_an_escalate_press(body, expected):
     assert serializer.validated_data["escalate"] is expected
 
 
+@pytest.mark.parametrize(
+    ("body", "expected"),
+    [({}, False), ({"cancel": False}, False), ({"cancel": True}, True)],
+)
+def test_support_serializer_takes_a_cancel_press(body, expected):
+    """Cancel is a button too, so a renamed label still cancels."""
+    serializer = SupportChatRequestSerializer(data={"message": "help", **body})
+
+    assert serializer.is_valid(), serializer.errors
+    assert serializer.validated_data["cancel"] is expected
+
+
 def test_support_serializer_rejects_a_malformed_user_email():
     """The address becomes the Zendesk requester, so junk must not reach the tool."""
     serializer = SupportChatRequestSerializer(
@@ -321,3 +333,33 @@ def test_recommendation_serializer_drops_search_url():
 
     assert serializer.is_valid(), serializer.errors
     assert "search_url" not in serializer.validated_data
+
+
+def test_support_serializer_takes_button_labels():
+    """A label too long or odd to use falls back later; it never fails the turn."""
+    serializer = SupportChatRequestSerializer(
+        data={"message": "help", "send_label": "x" * 500, "cancel_label": "**No**"}
+    )
+
+    assert serializer.is_valid(), serializer.errors
+    assert serializer.validated_data["send_label"] == "x" * 500
+    assert serializer.validated_data["cancel_label"] == "**No**"
+
+
+def test_support_serializer_defaults_button_labels_to_blank():
+    """A widget from before the labels were sent leaves them blank."""
+    serializer = SupportChatRequestSerializer(data={"message": "help"})
+
+    assert serializer.is_valid(), serializer.errors
+    assert serializer.validated_data["send_label"] == ""
+    assert serializer.validated_data["cancel_label"] == ""
+
+
+@pytest.mark.parametrize("value", [None, 5, {"x": 1}, ["Submit"]])
+def test_support_serializer_takes_any_button_label_value(value):
+    """A label the bot can't use falls back to the default; it never fails the turn."""
+    serializer = SupportChatRequestSerializer(
+        data={"message": "help", "send_label": value, "cancel_label": value}
+    )
+
+    assert serializer.is_valid(), serializer.errors
