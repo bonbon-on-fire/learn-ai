@@ -6413,10 +6413,11 @@ async def test_an_answered_thread_without_answering_never_asks_the_model(
 @pytest.mark.asyncio
 async def test_a_cancellation_never_asks_the_model(mocker, mock_checkpointer):
     decide = _reading(mocker, "adds_details")
-    chatbot = await _support_bot(
+    # Answering: an intake-only thread never asks the model about anything.
+    chatbot = await _answering_support_bot(
         mocker,
         mock_checkpointer,
-        [HumanMessage(SUPPORT_PROBLEM)],
+        "",
         state={"user_email": ["signedin@mit.edu"], "awaiting_send": [True]},
     )
 
