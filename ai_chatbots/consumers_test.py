@@ -41,6 +41,7 @@ pytestmark = pytest.mark.django_db
 
 # The consumers only accept a session key in the form they issue
 SESSION_KEY = "5f1c0de7a9b24c6e8d3f1a2b4c6d8e0f"
+OTHER_SESSION_KEY = "0a1b2c3d4e5f60718293a4b5c6d7e8f9"
 
 
 @pytest.fixture
@@ -974,8 +975,11 @@ async def test_assign_thread_cookie_anon_thread_needs_its_session(
     assert cookies[2].max_age == settings.AI_CHATBOTS_COOKIE_MAX_AGE
 
 
-def canvas_request(consumer_class, thread_id):
-    """Build a Canvas xblock request: anonymous, with only the thread cookie."""
+def canvas_request(consumer_class, thread_id, session_key=None):
+    """
+    Build a Canvas xblock request: anonymous, with the thread cookie and, from
+    newer xblocks, the session key cookie.
+    """
     consumer = consumer_class()
     consumer.scope = {
         "user": AnonymousUser(),
@@ -985,6 +989,8 @@ def canvas_request(consumer_class, thread_id):
             )
         },
     }
+    if session_key:
+        consumer.scope["cookies"][AI_SESSION_COOKIE_KEY] = session_key
     return consumer
 
 
@@ -995,7 +1001,7 @@ def canvas_request(consumer_class, thread_id):
 async def test_canvas_consumer_continues_its_anonymous_thread(
     consumer_class, django_session
 ):
-    """The xblock sends no session key, so its threads share the consumer's."""
+    """An older xblock sends no session key, and its thread still continues."""
     thread_id = uuid4().hex
     consumer = canvas_request(consumer_class, thread_id)
     consumer.scope["session"] = django_session
@@ -1008,10 +1014,12 @@ async def test_canvas_consumer_continues_its_anonymous_thread(
     assigned, cookies = await consumer.assign_thread_cookies(AnonymousUser())
 
     assert assigned == thread_id
-    assert consumer.session_key == consumer_class.shared_session_key
-    # The browser-facing cookie never carries the shared key
+    # The browser-facing cookie is the bare key; threads store it prefixed
     session_cookie = next(c for c in cookies if c.name == AI_SESSION_COOKIE_KEY)
     assert re.fullmatch(r"[0-9a-f]{32}", session_cookie.value)
+    assert consumer.session_key == (
+        f"{consumer_class.shared_session_key}:{session_cookie.value}"
+    )
 
 
 @pytest.mark.parametrize("owner", ["signed_in_user", "other_agent", "browser"])
@@ -1103,6 +1111,141 @@ async def test_demo_canvas_consumer_needs_the_session_key(
     assigned, _ = await consumer.assign_thread_cookies(AnonymousUser())
 
     assert assigned != thread_id
+
+
+CANVAS_CONSUMERS = [
+    consumers.CanvasSyllabusBotHttpConsumer,
+    consumers.CanvasTutorBotHttpConsumer,
+]
+
+
+async def continues(consumer_class, stored_key, session_key=None, user=None):
+    """
+    Say whether a Canvas-style request through consumer_class continues an
+    anonymous thread stored under stored_key.
+    """
+    thread_id = uuid4().hex
+    consumer = canvas_request(consumer_class, thread_id, session_key)
+    consumer.scope["session"] = {}
+    await UserChatSession.objects.acreate(
+        thread_id=thread_id,
+        user=user,
+        agent=consumer.ROOM_NAME,
+        dj_session_key=stored_key,
+    )
+    assigned, _ = await consumer.assign_thread_cookies(AnonymousUser())
+    return assigned == thread_id
+
+
+@pytest.mark.parametrize("bypass", [True, False])
+@pytest.mark.parametrize("consumer_class", CANVAS_CONSUMERS)
+async def test_canvas_consumer_continues_with_its_key(settings, consumer_class, bypass):
+    """A newer xblock sends its key back, so its thread continues either way."""
+    settings.AI_CANVAS_SHARED_SESSION_BYPASS = bypass
+    stored = f"{consumer_class.shared_session_key}:{SESSION_KEY}"
+
+    assert await continues(consumer_class, stored, SESSION_KEY)
+
+
+@pytest.mark.parametrize("session_key", [None, OTHER_SESSION_KEY])
+@pytest.mark.parametrize("stored", ["legacy", "other_key"])
+@pytest.mark.parametrize("bypass", [True, False])
+@pytest.mark.parametrize("consumer_class", CANVAS_CONSUMERS)
+async def test_canvas_consumer_bypass(
+    settings, consumer_class, bypass, stored, session_key
+):
+    """
+    The bypass continues a Canvas thread stored without the request's key: a
+    legacy row (shared key alone), or one an older xblock started under a key
+    it never kept. Without the bypass, those threads start over.
+    """
+    settings.AI_CANVAS_SHARED_SESSION_BYPASS = bypass
+    shared = consumer_class.shared_session_key
+    stored_key = shared if stored == "legacy" else f"{shared}:{uuid4().hex}"
+
+    assert await continues(consumer_class, stored_key, session_key) is bypass
+
+
+@pytest.mark.parametrize("bypass", [True, False])
+@pytest.mark.parametrize("consumer_class", CANVAS_CONSUMERS)
+async def test_canvas_consumer_refuses_other_consumers_threads(
+    settings, async_user, consumer_class, bypass
+):
+    """
+    Canvas can't continue a thread stored with a bare key - another consumer's,
+    even with the same key - nor the other Canvas consumer's, nor a signed-in
+    user's.
+    """
+    settings.AI_CANVAS_SHARED_SESSION_BYPASS = bypass
+    (other_canvas,) = [c for c in CANVAS_CONSUMERS if c is not consumer_class]
+
+    assert not await continues(consumer_class, SESSION_KEY, SESSION_KEY)
+    assert not await continues(
+        consumer_class,
+        f"{other_canvas.shared_session_key}:{SESSION_KEY}",
+        SESSION_KEY,
+    )
+    assert not await continues(
+        consumer_class,
+        f"{consumer_class.shared_session_key}:{SESSION_KEY}",
+        SESSION_KEY,
+        user=async_user,
+    )
+
+
+@pytest.mark.parametrize("bypass", [True, False])
+@pytest.mark.parametrize(
+    ("consumer_class", "shared_session_key"),
+    [
+        (consumers.TutorBotHttpConsumer, "canvas-tutor"),
+        (consumers.DemoCanvasTutorBotHttpConsumer, "canvas-tutor"),
+        (consumers.SyllabusBotHttpConsumer, "canvas-syllabus"),
+        (consumers.DemoCanvasSyllabusBotHttpConsumer, "canvas-syllabus"),
+    ],
+)
+async def test_other_consumers_refuse_canvas_threads(
+    settings, consumer_class, shared_session_key, bypass
+):
+    """
+    The ordinary and demo consumers share a Canvas consumer's agent name but
+    can't continue its threads, even with the right key.
+    """
+    settings.AI_CANVAS_SHARED_SESSION_BYPASS = bypass
+
+    assert not await continues(
+        consumer_class, f"{shared_session_key}:{SESSION_KEY}", SESSION_KEY
+    )
+    assert not await continues(consumer_class, shared_session_key, SESSION_KEY)
+    # Their own threads still match on the bare key
+    assert await continues(consumer_class, SESSION_KEY, SESSION_KEY)
+
+
+@pytest.mark.parametrize("session_key", [None, "not-a-key", OTHER_SESSION_KEY])
+@pytest.mark.parametrize("consumer_class", CANVAS_CONSUMERS)
+async def test_canvas_bypass_is_logged(caplog, consumer_class, session_key):
+    """A continuation only the bypass allows is logged, without key values."""
+    stored = f"{consumer_class.shared_session_key}:{uuid4().hex}"
+
+    with caplog.at_level("INFO", logger="ai_chatbots.consumers"):
+        assert await continues(consumer_class, stored, session_key)
+
+    has_valid_key = session_key not in (None, "not-a-key")
+    assert "shared session bypass" in caplog.text
+    assert consumer_class.__name__ in caplog.text
+    assert f"has_valid_key={has_valid_key}" in caplog.text
+    assert stored.split(":")[1] not in caplog.text
+    assert not session_key or session_key not in caplog.text
+
+
+@pytest.mark.parametrize("consumer_class", CANVAS_CONSUMERS)
+async def test_canvas_exact_match_is_not_logged(caplog, consumer_class):
+    """A thread continued with its own key doesn't log the bypass."""
+    stored = f"{consumer_class.shared_session_key}:{SESSION_KEY}"
+
+    with caplog.at_level("INFO", logger="ai_chatbots.consumers"):
+        assert await continues(consumer_class, stored, SESSION_KEY)
+
+    assert "shared session bypass" not in caplog.text
 
 
 @pytest.mark.parametrize(

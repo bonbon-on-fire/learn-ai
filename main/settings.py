@@ -607,6 +607,10 @@ AI_CHATBOTS_COOKIE_MAX_AGE = get_int(
 # browser's own cross-site protection. Turning it on requires a populated
 # CORS_ALLOW_ORIGINS - BaseBotHttpConsumer.check_origin refuses the pair.
 AI_CHATBOTS_COOKIE_CROSS_SITE = get_bool("AI_CHATBOTS_COOKIE_CROSS_SITE", False)  # noqa: FBT003
+# Lets a Canvas request continue any anonymous thread of its own Canvas consumer,
+# for xblocks that don't send ai_odl_unique_id back. Turn off once every LMS
+# sends it (mitodl/hq#14614).
+AI_CANVAS_SHARED_SESSION_BYPASS = get_bool("AI_CANVAS_SHARED_SESSION_BYPASS", True)  # noqa: FBT003
 AI_CITED_PROMPTS = get_list_of_str("AI_CITED_PROMPTS", default=[])
 AI_DEBUG = get_bool("AI_DEBUG", False)  # noqa: FBT003
 AI_DEFAULT_MODEL = get_string(name="AI_DEFAULT_MODEL", default="openai/gpt-4o-mini")

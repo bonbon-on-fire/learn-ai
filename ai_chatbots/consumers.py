@@ -64,6 +64,16 @@ class CrossOriginRequestError(Exception):
     """A request whose origin is not in the CORS allow-list."""
 
 
+def shared_session_key_for(shared_session_key: str, session_key: str) -> str:
+    """
+    Return the key a Canvas thread is stored under, e.g. canvas-tutor:<key>.
+
+    The session key (ai_odl_unique_id) says who may continue an anonymous
+    thread. The prefix keeps Canvas threads apart from other consumers'.
+    """
+    return f"{shared_session_key}:{session_key}"
+
+
 def _header(scope: dict, name: bytes) -> str:
     """Return a request header from the ASGI scope, or ''."""
     return next(
@@ -156,8 +166,11 @@ class BaseBotHttpConsumer(ABC, AsyncHttpConsumer, BaseThrottledAsyncConsumer):
     session_key = ""
     # Opt in per consumer.
     account_tools_allowed = False
-    # One session key for every request to this consumer, for callers that send none
+    # Canvas only: namespaces the stored session key, and lets the bypass in
+    # may_continue_thread recognise this consumer's threads.
     shared_session_key = None
+    # Whether the request carried a well-formed session key
+    has_valid_session_key = False
 
     @abstractmethod
     def create_chatbot(self, serializer):
@@ -243,11 +256,25 @@ class BaseBotHttpConsumer(ABC, AsyncHttpConsumer, BaseThrottledAsyncConsumer):
             return True
         if user and not user.is_anonymous:
             return session.user_id == user.id
-        return bool(
-            session.user_id is None
-            and self.session_key
-            and session.dj_session_key == self.session_key
-        )
+        if session.user_id is not None:
+            return False
+        if self.session_key and session.dj_session_key == self.session_key:
+            return True
+        if self.shared_session_key and settings.AI_CANVAS_SHARED_SESSION_BYPASS:
+            # shortcut: lets Canvas threads continue for an xblock that does not
+            # send its key back. Remove once every LMS sends it (mitodl/hq#14614).
+            stored = session.dj_session_key
+            if stored == self.shared_session_key or stored.startswith(
+                shared_session_key_for(self.shared_session_key, "")
+            ):
+                log.info(
+                    "Canvas thread continued by the shared session bypass: "
+                    "consumer=%s has_valid_key=%s",
+                    type(self).__name__,
+                    self.has_valid_session_key,
+                )
+                return True
+        return False
 
     async def cookie_thread_id(
         self, user: User, cookie_keys: list[str], object_id: str
@@ -290,10 +317,16 @@ class BaseBotHttpConsumer(ABC, AsyncHttpConsumer, BaseThrottledAsyncConsumer):
         self.user_id = self.get_trace_ident()
         # A random key in the format we issue, independent of the Django session
         cookie_session_key = self.scope["cookies"].get(AI_SESSION_COOKIE_KEY) or ""
-        if not re.fullmatch(r"[0-9a-f]{32}", cookie_session_key):
+        self.has_valid_session_key = bool(
+            re.fullmatch(r"[0-9a-f]{32}", cookie_session_key)
+        )
+        if not self.has_valid_session_key:
             cookie_session_key = uuid4().hex
-        shared_key = self.shared_session_key if user.is_anonymous else None
-        self.session_key = shared_key or cookie_session_key
+        self.session_key = (
+            shared_session_key_for(self.shared_session_key, cookie_session_key)
+            if self.shared_session_key and user.is_anonymous
+            else cookie_session_key
+        )
         if clear_history:
             # Create a new random thread id
             current_thread_id = uuid4().hex
@@ -717,8 +750,6 @@ class CanvasSyllabusBotHttpConsumer(SyllabusBotHttpConsumer):
     throttle_scope = "canvas_syllabus_bot"
     # The LMS calls this for every Canvas learner (ol_openedx_chat_xblock).
     throttle_anonymous_by_address = False
-    # shortcut: the xblock never sends back ai_odl_unique_id, so a Canvas thread
-    # could not continue. Remove once it sends its own key (mitodl/hq#14614).
     shared_session_key = "canvas-syllabus"
     bot_class = CanvasSyllabusBot
     # Canvas requests don't come from a learner's MIT Learn session
@@ -821,8 +852,6 @@ class CanvasTutorBotHttpConsumer(BaseBotHttpConsumer):
     throttle_scope = "tutor_bot"
     # The LMS calls this for every Canvas learner (ol_openedx_chat_xblock).
     throttle_anonymous_by_address = False
-    # shortcut: the xblock never sends back ai_odl_unique_id, so a Canvas thread
-    # could not continue. Remove once it sends its own key (mitodl/hq#14614).
     shared_session_key = "canvas-tutor"
 
     def create_chatbot(
