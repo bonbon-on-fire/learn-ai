@@ -1,5 +1,6 @@
 import json
 import logging
+import re
 from abc import ABC, abstractmethod
 from contextlib import aclosing
 from http.cookies import SimpleCookie
@@ -155,6 +156,8 @@ class BaseBotHttpConsumer(ABC, AsyncHttpConsumer, BaseThrottledAsyncConsumer):
     session_key = ""
     # Opt in per consumer.
     account_tools_allowed = False
+    # One session key for every request to this consumer, for callers that send none
+    shared_session_key = None
 
     @abstractmethod
     def create_chatbot(self, serializer):
@@ -285,11 +288,12 @@ class BaseBotHttpConsumer(ABC, AsyncHttpConsumer, BaseThrottledAsyncConsumer):
         current_thread_id = None
         self.ident = self.get_ident()
         self.user_id = self.get_trace_ident()
-        self.session_key = (
-            self.scope["cookies"].get(AI_SESSION_COOKIE_KEY)
-            or self.ident
-            or uuid4().hex
-        )
+        # A random key in the format we issue, independent of the Django session
+        cookie_session_key = self.scope["cookies"].get(AI_SESSION_COOKIE_KEY) or ""
+        if not re.fullmatch(r"[0-9a-f]{32}", cookie_session_key):
+            cookie_session_key = uuid4().hex
+        shared_key = self.shared_session_key if user.is_anonymous else None
+        self.session_key = shared_key or cookie_session_key
         if clear_history:
             # Create a new random thread id
             current_thread_id = uuid4().hex
@@ -338,7 +342,7 @@ class BaseBotHttpConsumer(ABC, AsyncHttpConsumer, BaseThrottledAsyncConsumer):
             ),
             ChatbotCookie(
                 name=AI_SESSION_COOKIE_KEY,
-                value=self.session_key,
+                value=cookie_session_key,
                 # An anonymous thread resumes only while this key still matches,
                 # so it has to outlive the browser session like the thread cookies.
                 max_age=max_age,
@@ -713,6 +717,9 @@ class CanvasSyllabusBotHttpConsumer(SyllabusBotHttpConsumer):
     throttle_scope = "canvas_syllabus_bot"
     # The LMS calls this for every Canvas learner (ol_openedx_chat_xblock).
     throttle_anonymous_by_address = False
+    # shortcut: the xblock never sends back ai_odl_unique_id, so a Canvas thread
+    # could not continue. Remove once it sends its own key (mitodl/hq#14614).
+    shared_session_key = "canvas-syllabus"
     bot_class = CanvasSyllabusBot
     # Canvas requests don't come from a learner's MIT Learn session
     account_tools_allowed = False
@@ -733,6 +740,7 @@ class DemoCanvasSyllabusBotHttpConsumer(CanvasSyllabusBotHttpConsumer):
 
     # Called from the browser, so the address is the learner's.
     throttle_anonymous_by_address = True
+    shared_session_key = None
 
     def create_chatbot(
         self,
@@ -813,6 +821,9 @@ class CanvasTutorBotHttpConsumer(BaseBotHttpConsumer):
     throttle_scope = "tutor_bot"
     # The LMS calls this for every Canvas learner (ol_openedx_chat_xblock).
     throttle_anonymous_by_address = False
+    # shortcut: the xblock never sends back ai_odl_unique_id, so a Canvas thread
+    # could not continue. Remove once it sends its own key (mitodl/hq#14614).
+    shared_session_key = "canvas-tutor"
 
     def create_chatbot(
         self,
@@ -866,6 +877,7 @@ class DemoCanvasTutorBotHttpConsumer(CanvasTutorBotHttpConsumer):
 
     # Called from the browser, so the address is the learner's.
     throttle_anonymous_by_address = True
+    shared_session_key = None
 
     def create_chatbot(
         self,
@@ -1001,5 +1013,8 @@ class SupportBotHttpConsumer(BaseBotHttpConsumer):
             # but Zendesk's username field should only ever be the account handle.
             "user_username": [session_username or data.get("user_username", "") or ""],
             "confirm": [bool(data.get("confirm", False))],
+            "cancel": [bool(data.get("cancel", False))],
             "escalate": [bool(data.get("escalate", False))],
+            "send_label": [data.get("send_label", "")],
+            "cancel_label": [data.get("cancel_label", "")],
         }

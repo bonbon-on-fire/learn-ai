@@ -53,6 +53,7 @@ from ai_chatbots import chatbots as chatbots_module
 from ai_chatbots import tools
 from ai_chatbots.chatbots import (
     AFFIRMATIVE_PHRASES,
+    DEFAULT_BUTTON_LABELS,
     PAUSE_PHRASES,
     SUPPORT_ANSWER_CLOSED,
     SUPPORT_ASK_EMAIL,
@@ -87,6 +88,7 @@ from ai_chatbots.chatbots import (
     _the_answer_in,
     get_canvas_problem_set,
     get_problem_from_edx_block,
+    support_email_phrase,
 )
 from ai_chatbots.checkpointers import AsyncDjangoSaver
 from ai_chatbots.conftest import MockAsyncIterator
@@ -97,7 +99,11 @@ from ai_chatbots.factories import (
     SystemMessageFactory,
     ToolMessageFactory,
 )
-from ai_chatbots.models import DjangoCheckpoint, TutorBotOutput, UserChatSession
+from ai_chatbots.models import (
+    DjangoCheckpoint,
+    TutorBotOutput,
+    UserChatSession,
+)
 from ai_chatbots.prompts import (
     PROMPT_ACCOUNT_TOOLS_CORE,
     PROMPT_SEARCH_SUMMARY_QUERY,
@@ -2564,7 +2570,14 @@ async def test_try_to_answer_keeps_the_review_block_out_of_the_attempt(
     chatbot = await _answering_bot(mocker, mock_checkpointer)
     history = [
         HumanMessage("I can't log in"),
-        AIMessage(_support_review("I can't log in", "", "learner@example.com")),
+        AIMessage(
+            _support_review(
+                "I can't log in",
+                "",
+                "learner@example.com",
+                labels=DEFAULT_BUTTON_LABELS,
+            )
+        ),
     ]
 
     await chatbot._try_to_answer("and my grade?", {"messages": history})  # noqa: SLF001
@@ -3811,7 +3824,12 @@ async def test_support_bot_reports_a_zendesk_failure(mocker, mock_checkpointer):
         ]
     )
 
-    assert SUPPORT_TICKET_FAILED in reply
+    assert (
+        SUPPORT_TICKET_FAILED.format(
+            **DEFAULT_BUTTON_LABELS, at_support_email=support_email_phrase()
+        )
+        in reply
+    )
     session = await UserChatSession.objects.aget(thread_id=chatbot.thread_id)
     assert session.support_ticket_reference == ""
 
@@ -4481,7 +4499,7 @@ async def test_support_bot_asks_when_the_go_ahead_is_unclear(
     )
 
     mock_file.assert_not_called()
-    assert SUPPORT_SEND_UNCLEAR in reply
+    assert SUPPORT_SEND_UNCLEAR.format(**DEFAULT_BUTTON_LABELS) in reply
     assert reply_text not in reply
 
 
@@ -4605,6 +4623,66 @@ async def test_support_bot_cancels_over_a_confirm_flag(mocker, mock_checkpointer
 
 
 @pytest.mark.asyncio
+async def test_support_bot_cancels_on_a_cancel_flag(mocker, mock_checkpointer):
+    """
+    The flag alone cancels, so a Cancel button renamed to words the bot doesn't
+    read as a cancel ("Not now") still drops the request.
+    """
+    mock_file = mocker.patch(
+        "ai_chatbots.chatbots.file_support_ticket",
+        AsyncMock(return_value={"reference": 4821}),
+    )
+    chatbot = await _support_bot(
+        mocker,
+        mock_checkpointer,
+        [HumanMessage(SUPPORT_PROBLEM)],
+        state={"user_email": ["signedin@mit.edu"], "awaiting_send": [True]},
+    )
+
+    reply = "".join(
+        [
+            chunk
+            async for chunk in chatbot.get_completion(
+                "Not now",
+                extra_state={**_support_state("signedin@mit.edu"), "cancel": [True]},
+            )
+        ]
+    )
+
+    mock_file.assert_not_called()
+    assert SUPPORT_TICKET_CANCELLED in reply
+
+
+@pytest.mark.asyncio
+async def test_support_bot_cancel_flag_wins_over_confirm(mocker, mock_checkpointer):
+    """Filing cannot be undone, so with both flags set nothing is filed."""
+    mock_file = mocker.patch(
+        "ai_chatbots.chatbots.file_support_ticket",
+        AsyncMock(return_value={"reference": 4821}),
+    )
+    chatbot = await _support_bot(
+        mocker,
+        mock_checkpointer,
+        [HumanMessage(SUPPORT_PROBLEM)],
+        state={"user_email": ["signedin@mit.edu"], "awaiting_send": [True]},
+    )
+
+    async for _ in chatbot.get_completion(
+        "Yes",
+        extra_state={
+            **_support_state("signedin@mit.edu"),
+            "confirm": [True],
+            "cancel": [True],
+        },
+    ):
+        pass
+
+    mock_file.assert_not_called()
+    state = await chatbot.agent.aget_state(chatbot.config)
+    assert "cancel" not in state.values
+
+
+@pytest.mark.asyncio
 async def test_support_bot_keeps_the_send_buttons_words_out_of_a_retried_ticket(
     mocker, mock_checkpointer
 ):
@@ -4654,7 +4732,7 @@ PENDING_SEND = {"user_email": ["signedin@mit.edu"], "awaiting_send": [True]}
             PENDING_SEND,
             "yes, and the course is 18.01",
             {"reference": 4821},
-            SUPPORT_SEND_UNCLEAR,
+            SUPPORT_SEND_UNCLEAR.format(**DEFAULT_BUTTON_LABELS),
             True,
             id="unclear",
         ),
@@ -4663,7 +4741,9 @@ PENDING_SEND = {"user_email": ["signedin@mit.edu"], "awaiting_send": [True]}
             PENDING_SEND,
             "send",
             {"error": "Could not file the support request."},
-            SUPPORT_TICKET_FAILED,
+            SUPPORT_TICKET_FAILED.format(
+                **DEFAULT_BUTTON_LABELS, at_support_email=support_email_phrase()
+            ),
             True,
             id="failed",
         ),
@@ -5034,7 +5114,11 @@ async def test_support_bot_does_not_file_again_after_an_unclear_outcome(
     replies = [first, await say("still nothing"), await say("send")]
 
     assert mock_file.call_count == 1
-    assert all(SUPPORT_TICKET_MAYBE_FILED in reply for reply in replies)
+    assert all(
+        SUPPORT_TICKET_MAYBE_FILED.format(at_support_email=support_email_phrase())
+        in reply
+        for reply in replies
+    )
     # The wording has to stop short of the claim the failure reply makes.
     assert "could not" not in first.lower()
     session = await UserChatSession.objects.aget(thread_id=chatbot.thread_id)
@@ -5064,7 +5148,9 @@ async def test_support_bot_records_an_unclear_outcome_before_replying(
 
     # Take the reply and walk away, the way a closed tab does.
     stream = chatbot.get_completion("send", extra_state=state)
-    assert SUPPORT_TICKET_MAYBE_FILED in await anext(stream)
+    assert SUPPORT_TICKET_MAYBE_FILED.format(
+        at_support_email=support_email_phrase()
+    ) in await anext(stream)
     await stream.aclose()
 
     retry = "".join(
@@ -5072,7 +5158,10 @@ async def test_support_bot_records_an_unclear_outcome_before_replying(
     )
 
     assert mock_file.call_count == 1
-    assert SUPPORT_TICKET_MAYBE_FILED in retry
+    assert (
+        SUPPORT_TICKET_MAYBE_FILED.format(at_support_email=support_email_phrase())
+        in retry
+    )
 
 
 @pytest.mark.asyncio
@@ -5113,8 +5202,16 @@ async def test_support_bot_stops_asking_after_zendesk_turns_the_ticket_down(
     replies = [await say("send"), await say("send"), await say("try it again")]
 
     assert mock_file.call_count == 1
-    assert all(SUPPORT_TICKET_REJECTED in reply for reply in replies)
-    assert SUPPORT_TICKET_FAILED not in replies[0]
+    assert all(
+        SUPPORT_TICKET_REJECTED.format(at_support_email=support_email_phrase()) in reply
+        for reply in replies
+    )
+    assert (
+        SUPPORT_TICKET_FAILED.format(
+            **DEFAULT_BUTTON_LABELS, at_support_email=support_email_phrase()
+        )
+        not in replies[0]
+    )
 
 
 @pytest.mark.asyncio
@@ -5340,7 +5437,7 @@ async def test_support_bot_asks_rather_than_dropping_the_request_on_wait(
     ):
         pass
 
-    assert SUPPORT_SEND_UNCLEAR in reply
+    assert SUPPORT_SEND_UNCLEAR.format(**DEFAULT_BUTTON_LABELS) in reply
     assert SUPPORT_TICKET_CANCELLED not in reply
     assert mock_file.await_args.kwargs["description"] == SUPPORT_PROBLEM
 
@@ -5435,7 +5532,9 @@ def test_support_description_leaves_the_bots_own_words_out():
 @pytest.mark.parametrize(
     "unclear_reply",
     [
-        SUPPORT_SEND_UNCLEAR,
+        SUPPORT_SEND_UNCLEAR.format(**DEFAULT_BUTTON_LABELS),
+        # Send and Cancel renamed in the admin.
+        SUPPORT_SEND_UNCLEAR.format(send="Submit it", cancel="Not now"),
         # The wording before learn-ai#205, still in threads open at deploy.
         "I'm not sure whether that was a go-ahead or something to add, and I don't "
         'want to guess. Reply "send" on its own to pass on the request exactly as '
@@ -5682,14 +5781,24 @@ async def test_the_filed_reply_tells_the_widget_a_ticket_exists(
     ("result", "expected", "done"),
     [
         # The thread files nothing more, so the next request needs its own.
-        ({"reference": None, "uncertain": True}, SUPPORT_TICKET_MAYBE_FILED, True),
+        (
+            {"reference": None, "uncertain": True},
+            SUPPORT_TICKET_MAYBE_FILED.format(at_support_email=support_email_phrase()),
+            True,
+        ),
         (
             {"reference": None, "reason": TICKET_REJECTED},
-            SUPPORT_TICKET_REJECTED,
+            SUPPORT_TICKET_REJECTED.format(at_support_email=support_email_phrase()),
             True,
         ),
         # A retry on this thread can still file it.
-        ({"reference": None}, SUPPORT_TICKET_FAILED, False),
+        (
+            {"reference": None},
+            SUPPORT_TICKET_FAILED.format(
+                **DEFAULT_BUTTON_LABELS, at_support_email=support_email_phrase()
+            ),
+            False,
+        ),
     ],
 )
 async def test_filed_flag_without_a_reference(
@@ -5710,22 +5819,291 @@ async def test_filed_flag_without_a_reference(
     assert _metadata_of(later)["filed"] is done
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("address", "expected"),
+    [
+        ("help@mit.test", "email our support team at help@mit.test."),
+        ("", "email our support team directly."),
+    ],
+)
+async def test_failed_reply_names_the_support_address_only_when_set(
+    mocker, mock_checkpointer, settings, address, expected
+):
+    settings.EMAIL_SUPPORT = address
+    mocker.patch(
+        "ai_chatbots.chatbots.file_support_ticket",
+        AsyncMock(return_value={"reference": None}),
+    )
+    chatbot = await _support_bot(mocker, mock_checkpointer, [])
+
+    await _say(chatbot, SUPPORT_PROBLEM)
+    reply = await _say(chatbot, "send")
+
+    assert expected in reply
+    assert " at ." not in reply
+
+
+WIDGET_LABELS = {"send_label": ["Submit it"], "cancel_label": ["Not now"]}
+
+
+@pytest.fixture
+def admin_renamed_buttons(transactional_db, support_widget_text):
+    """
+    Send and Cancel renamed in the admin. Transactional, so a read on another
+    connection would see the save.
+    """
+    support_widget_text.send_label = "File it"
+    support_widget_text.cancel_label = "Never mind"
+    support_widget_text.save()
+
+
+@pytest.mark.parametrize(
+    ("prior", "state", "message", "zendesk", "expected"),
+    [
+        pytest.param(
+            [],
+            {"user_email": ["signedin@mit.edu"]},
+            SUPPORT_PROBLEM,
+            {"reference": 4821},
+            "press Submit it, or press Not now to drop it.",
+            id="review",
+        ),
+        pytest.param(
+            [HumanMessage(SUPPORT_PROBLEM)],
+            PENDING_SEND,
+            "yes, and the course is 18.01",
+            {"reference": 4821},
+            "Press Submit it to pass it on exactly as shown, or Not now to drop it.",
+            id="unclear",
+        ),
+        pytest.param(
+            [HumanMessage(SUPPORT_PROBLEM)],
+            PENDING_SEND,
+            "send",
+            {"error": "Could not file the support request."},
+            "Press Submit it to try again",
+            id="failed",
+        ),
+    ],
+)
+@pytest.mark.asyncio
+async def test_support_bot_names_the_buttons_the_widget_sent(  # noqa: PLR0913
+    mocker,
+    mock_checkpointer,
+    admin_renamed_buttons,
+    prior,
+    state,
+    message,
+    zendesk,
+    expected,
+):
+    """
+    A reply that names a button uses the label the widget sent with the turn,
+    not the admin's, which a tab loaded before an edit may not be showing.
+    """
+    mocker.patch(
+        "ai_chatbots.chatbots.file_support_ticket", AsyncMock(return_value=zendesk)
+    )
+    chatbot = await _support_bot(mocker, mock_checkpointer, prior, state=state)
+
+    reply = "".join(
+        [
+            chunk
+            async for chunk in chatbot.get_completion(
+                message,
+                extra_state={**_support_state("signedin@mit.edu"), **WIDGET_LABELS},
+            )
+        ]
+    )
+
+    assert expected in reply
+    assert "Send request" not in reply
+    assert "File it" not in reply
+
+
+@pytest.mark.parametrize(
+    "labels",
+    [
+        pytest.param({}, id="old widget sends none"),
+        pytest.param({"send_label": [""], "cancel_label": [""]}, id="blank"),
+        pytest.param(
+            {"send_label": ["[x](https://e.co)"], "cancel_label": ["x" * 41]},
+            id="unusable",
+        ),
+    ],
+)
+@pytest.mark.asyncio
+async def test_support_bot_names_the_default_buttons_without_usable_labels(
+    mocker, mock_checkpointer, admin_renamed_buttons, labels
+):
+    """
+    A widget from before the labels were sent shows the defaults, so the bot
+    names those even when the admin renamed the buttons.
+    """
+    chatbot = await _support_bot(
+        mocker, mock_checkpointer, [], state={"user_email": ["signedin@mit.edu"]}
+    )
+
+    reply = "".join(
+        [
+            chunk
+            async for chunk in chatbot.get_completion(
+                SUPPORT_PROBLEM,
+                extra_state={**_support_state("signedin@mit.edu"), **labels},
+            )
+        ]
+    )
+
+    assert "press Send request, or press Cancel to drop it." in reply
+
+
+@pytest.mark.asyncio
+async def test_support_bot_keeps_button_labels_out_of_the_thread_state(
+    mocker, mock_checkpointer
+):
+    """They describe this turn's widget, not the thread."""
+    chatbot = await _support_bot(
+        mocker, mock_checkpointer, [], state={"user_email": ["signedin@mit.edu"]}
+    )
+
+    async for _ in chatbot.get_completion(
+        SUPPORT_PROBLEM,
+        extra_state={**_support_state("signedin@mit.edu"), **WIDGET_LABELS},
+    ):
+        pass
+
+    state = await chatbot.agent.aget_state(chatbot.config)
+    assert "send_label" not in state.values
+    assert "cancel_label" not in state.values
+
+
+@pytest.mark.parametrize(
+    ("message", "files"),
+    [
+        pytest.param("not  NOW", False, id="typed cancel label"),
+        pytest.param("submit it", True, id="typed send label"),
+    ],
+)
+@pytest.mark.asyncio
+async def test_support_bot_reads_a_typed_button_label(
+    mocker, mock_checkpointer, message, files
+):
+    """A learner who types the label instead of pressing it means the same."""
+    mock_file = mocker.patch(
+        "ai_chatbots.chatbots.file_support_ticket",
+        AsyncMock(return_value={"reference": 4821}),
+    )
+    chatbot = await _support_bot(
+        mocker, mock_checkpointer, [HumanMessage(SUPPORT_PROBLEM)], state=PENDING_SEND
+    )
+
+    reply = "".join(
+        [
+            chunk
+            async for chunk in chatbot.get_completion(
+                message,
+                extra_state={**_support_state("signedin@mit.edu"), **WIDGET_LABELS},
+            )
+        ]
+    )
+
+    assert mock_file.called is files
+    assert (SUPPORT_TICKET_CANCELLED in reply) is not files
+
+
+@pytest.mark.asyncio
+async def test_support_bot_leaves_a_typed_send_label_out_of_a_retried_ticket(
+    mocker, mock_checkpointer
+):
+    """A typed label only approves, like a press, so a retry doesn't file it."""
+    mock_file = mocker.patch(
+        "ai_chatbots.chatbots.file_support_ticket",
+        AsyncMock(side_effect=[{"error": "Zendesk is down."}, {"reference": 4821}]),
+    )
+    chatbot = await _support_bot(
+        mocker, mock_checkpointer, [HumanMessage(SUPPORT_PROBLEM)], state=PENDING_SEND
+    )
+
+    await _say(chatbot, "Submit it", **WIDGET_LABELS)
+    await _say(chatbot, "Submit it", **WIDGET_LABELS)
+
+    assert mock_file.call_count == 2
+    assert mock_file.call_args.kwargs["description"] == SUPPORT_PROBLEM
+
+
+@pytest.mark.asyncio
+async def test_support_bot_send_press_files_whatever_cancel_is_called(
+    mocker, mock_checkpointer
+):
+    """
+    A Send press carries the words "Send request", so a Cancel labelled the same
+    must not turn that press into a cancel.
+    """
+    mock_file = mocker.patch(
+        "ai_chatbots.chatbots.file_support_ticket",
+        AsyncMock(return_value={"reference": 4821}),
+    )
+    chatbot = await _support_bot(
+        mocker, mock_checkpointer, [HumanMessage(SUPPORT_PROBLEM)], state=PENDING_SEND
+    )
+
+    await _say(
+        chatbot,
+        "Send request",
+        confirm=[True],
+        send_label=["Submit it"],
+        cancel_label=["Send request"],
+    )
+
+    mock_file.assert_called_once()
+
+
+@pytest.mark.asyncio
+async def test_support_bot_retried_cancel_press_starts_no_request(
+    mocker, mock_checkpointer
+):
+    """
+    A Cancel press sent again after it already cancelled (its reply lost) ends
+    with nothing to send, not a new request made of the button's words.
+    """
+    mock_file = mocker.patch(
+        "ai_chatbots.chatbots.file_support_ticket",
+        AsyncMock(return_value={"reference": 4821}),
+    )
+    chatbot = await _support_bot(
+        mocker, mock_checkpointer, [HumanMessage(SUPPORT_PROBLEM)], state=PENDING_SEND
+    )
+
+    await _say(chatbot, "Cancel", cancel=[True], **WIDGET_LABELS)
+    retried = await _say(chatbot, "Cancel", cancel=[True], **WIDGET_LABELS)
+    after = await _say(chatbot, "ok", **WIDGET_LABELS)
+
+    assert SUPPORT_TICKET_REVIEW_HEADER not in retried
+    assert (await _state_of(chatbot))["awaiting_send"][-1] is False
+    mock_file.assert_not_called()
+    assert SUPPORT_TICKET_REVIEW_HEADER not in after
+
+
 def test_the_review_boxes_everything_up_to_the_reply_to():
     """The widget draws a blockquote as a box; the footer sits under it."""
     review = _support_review(
-        "line one\n\nline two", "https://learn.mit.edu/x", "learner@example.com"
+        "line one\n\nline two",
+        "https://learn.mit.edu/x",
+        "learner@example.com",
+        labels=DEFAULT_BUTTON_LABELS,
     )
     boxed, footer = review.rsplit("\n\n", 1)
 
     assert all(line.startswith(">") for line in boxed.splitlines())
     assert boxed.splitlines()[0] == f"> {SUPPORT_TICKET_REVIEW_HEADER}"
     assert boxed.splitlines()[-1] == "> **Reply to:** learner@example.com"
-    assert footer == SUPPORT_TICKET_REVIEW_FOOTER
+    assert footer == SUPPORT_TICKET_REVIEW_FOOTER.format(**DEFAULT_BUTTON_LABELS)
 
 
 def test_the_review_footer_asks_no_yes_or_no_question():
     """A typed "no" cancels and a "yes" files, so the footer can't invite either."""
-    assert "?" not in SUPPORT_TICKET_REVIEW_FOOTER
+    assert "?" not in SUPPORT_TICKET_REVIEW_FOOTER.format(**DEFAULT_BUTTON_LABELS)
 
 
 def test_the_maybe_filed_reply_does_not_promise_no_duplicate():
