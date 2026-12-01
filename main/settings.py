@@ -633,7 +633,7 @@ AI_DEFAULT_SUPPORT_MODEL = get_string("AI_DEFAULT_SUPPORT_MODEL", AI_DEFAULT_MOD
 # Shorter than a normal request: a slow answer must not hold up the intake.
 AI_SUPPORT_ANSWER_TIMEOUT = get_int("AI_SUPPORT_ANSWER_TIMEOUT", 20)
 # The ol-llm decision model that reads support replies the phrase lists don't
-# recognize, e.g. azure-decision:Microsoft-Decision-1.1. Unset, only the phrase
+# recognize, e.g. azure-decision:Decision-1.1. Unset, only the phrase
 # lists read them.
 AI_SUPPORT_DECISION_MODEL = get_string("AI_SUPPORT_DECISION_MODEL", None)
 # The least probability the decision model must give the option the support bot

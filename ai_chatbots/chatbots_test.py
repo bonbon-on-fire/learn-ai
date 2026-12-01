@@ -6114,7 +6114,7 @@ def test_the_maybe_filed_reply_does_not_promise_no_duplicate():
 
 # Reading replies the phrase lists don't recognize with a decision model.
 
-DECISION_MODEL = "azure-decision:Microsoft-Decision-1.1"
+DECISION_MODEL = "azure-decision:Decision-1.1"
 
 
 @pytest.fixture
@@ -6352,7 +6352,7 @@ async def test_a_go_ahead_read_as_anything_else_still_asks(
     reply = await _say(chatbot, "yes please send it to support asap")
 
     mock_file.assert_not_called()
-    assert SUPPORT_SEND_UNCLEAR in reply
+    assert SUPPORT_SEND_UNCLEAR.format(**DEFAULT_BUTTON_LABELS) in reply
 
 
 @pytest.mark.usefixtures("decision_model")
@@ -6433,7 +6433,7 @@ async def test_a_reading_runs_through_a_real_decision_model(
         )
 
     model = SystemOneModel(
-        "Microsoft-Decision-1.1",
+        "Decision-1.1",
         provider=SystemOneProvider(
             base_url="https://decision.test",
             http_client=httpx2.AsyncClient(transport=httpx2.MockTransport(answer)),
