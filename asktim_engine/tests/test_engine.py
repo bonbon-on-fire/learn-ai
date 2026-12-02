@@ -12,7 +12,11 @@ from langchain_core.messages import AIMessage, AIMessageChunk, HumanMessage, Sys
 from asktim_engine import message_tutor
 from asktim_engine.answer_stream import StudentAnswerExtractor, parse_envelope
 from asktim_engine.engine import FALLBACK_ANSWER, REASONING_KEY
-from asktim_engine.prompt import SOLUTION_CONTEXT_LABEL, build_system_prompt
+from asktim_engine.prompt import (
+    SOLUTION_CONTEXT_LABEL,
+    build_system_prompt,
+    format_class_material,
+)
 
 CANVAS_PROBLEM_SET = {
     "problem_set_files": [
@@ -112,6 +116,13 @@ def test_canvas_prompt_has_exercise_solution_and_class_material():
     assert prompt.endswith(
         "Relevant course material:\n\n[Lecture 3: Separable equations]\nSeparate variables."
     )
+
+
+def test_wrong_shaped_class_material_hit_is_skipped():
+    hits = [{"text": "x"}]
+    assert format_class_material(hits) == ""
+    prompt = build_system_prompt("", CANVAS_PROBLEM_SET, "canvas", hits)
+    assert "Relevant course material:" not in prompt
 
 
 def test_edx_prompt_uses_problem_xml():
