@@ -951,9 +951,7 @@ class TutorBot(BaseChatbot):
         if not self.run_readable_id:
             return []
         try:
-            result = await learn_api.search_content_files(
-                message, self.run_readable_id
-            )
+            result = await learn_api.search_content_files(message, self.run_readable_id)
         except learn_api.LearnError:
             return []
         return result.results
